@@ -267,8 +267,9 @@ def _install_windows_console_close_handler(cleanup):
         if control_type in (2, 5, 6):
             try:
                 cleanup()
-            finally:
-                return True
+            except Exception:
+                pass
+            return True
         return False
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
