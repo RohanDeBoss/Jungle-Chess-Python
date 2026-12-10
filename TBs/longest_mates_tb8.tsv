@@ -42,6 +42,9 @@ regen_K_Knight_Queen_vs_Queen_K          72  tb8           82,310,591      14,46
 regen_K_Knight_Queen_vs_Rook_K           42  tb8           84,422,077      27,878,656       109.6  2026-11-14 20:58:46 
 regen_K_Knight_Rook_K                    32  tb8            2,694,827         249,777         2.0  2026-07-17 12:31:49 
 regen_K_Knight_Rook_Rook_K               28  tb8           82,046,515              39        49.1  2026-10-25 07:23:54 
+regen_K_Knight_Rook_vs_Bishop_K          79  tb8           72,253,774      38,642,171        88.9  2026-11-17 08:24:22 
+regen_K_Knight_Rook_vs_Queen_K          213  tb16          44,768,368      61,011,581        78.3  2026-11-17 05:34:15 
+regen_K_Knight_Rook_vs_Rook_K            62  tb8           86,170,660      35,132,555        81.1  2026-11-17 06:55:25 
 regen_K_Knight_vs_Knight_K               44  tb8              511,693       2,042,076         1.5  2026-07-17 13:00:12 
 regen_K_Knight_vs_Pawn_K                 73  tb8            6,119,986       1,409,137         9.8  2026-07-17 13:50:32 
 regen_K_Knight_vs_Queen_K                55  tb8              925,825       1,559,697         2.3  2026-07-17 12:46:18 
