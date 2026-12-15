@@ -1,4 +1,4 @@
-# Tests.py (v8.5 - repetition labels and legal Soft-SEE fixture)
+# Tests.py (v8.6 - shared test doubles and corrected regression labels)
 
 import sys
 import os
@@ -20,8 +20,8 @@ import argparse
 from dataclasses import dataclass
 from GameLogic import *
 from AI import ChessBot, MG_PIECE_VALUES, ORDERING_VALUES, TT_FLAG_EXACT, TT_FLAG_LOWERBOUND, board_hash
-from OpponentAI import OpponentAI
 from tablebase.TablebaseManager import TablebaseManager
+from EngineRuntime import DummyQueue as _DummyQueue, DummyEvent as _DummyEvent
 
 # Change CWD so that sub-imports (like tablebase loader) work correctly
 os.chdir(PARENT_DIR)
@@ -50,16 +50,6 @@ REF_BISHOP_ZIGZAGS = (
 
 class SkipCase(Exception):
     pass
-
-
-class _DummyQueue:
-    def put(self, _item):
-        pass
-
-
-class _DummyEvent:
-    def is_set(self):
-        return False
 
 
 @dataclass(frozen=True)
@@ -216,10 +206,6 @@ def make_board(pieces):
     for color, piece_class, pos in pieces:
         board.add_piece(piece_class(color), pos[0], pos[1])
     return board
-
-
-def make_opponent_ai(board, color):
-    return OpponentAI(board, color, {}, _DummyQueue(), _DummyEvent())
 
 
 def manager_with_table(table_name):
@@ -609,25 +595,6 @@ def move_list_str(moves):
     return ", ".join(f"{square_name(start)}-{square_name(end)}" for start, end in sorted(moves))
 
 
-def compare_engine_and_reference(board, color, label):
-    state = ref_from_board(board)
-    engine_check = is_in_check(board, color)
-    ref_check = ref_is_in_check(state, color)
-    engine_moves = set(get_all_legal_moves(board, color))
-    ref_moves = set(ref_legal_moves(state, color))
-    engine_has_moves = has_legal_moves(board, color)
-    ref_has_moves = bool(ref_moves)
-
-    details = position_details(board, label)
-    details.append(f"{color} in check: engine={engine_check}, reference={ref_check}")
-    details.append(f"{color} has legal moves: engine={engine_has_moves}, reference={ref_has_moves}")
-    
-    expect(engine_check == ref_check, f"{label}: check status mismatch between engine and reference.")
-    expect(engine_has_moves == ref_has_moves, f"{label}: has-legal-moves mismatch between engine and reference.")
-    expect(engine_moves == ref_moves, f"{label}: legal move set mismatch between engine and reference. \nEngine unique: {engine_moves - ref_moves}\nRef unique: {ref_moves - engine_moves}")
-    return details
-
-
 def compare_outcomes(board, move, ref_state_before, ref_state_after):
     tracked = board.clone()
     moving_piece = tracked.grid[move[0][0]][move[0][1]]
@@ -820,13 +787,13 @@ def case_regression_tt_best_move_preservation():
     # 1. Simulate a standard search storing a PV move
     bot._store_tt(hash_val, 50, 4, TT_FLAG_EXACT, best_move)
     
-    # 2. Simulate ProbCut firing at a higher depth, storing None
+    # 2. Simulate a deeper lower-bound entry with no move replacing the PV.
     bot._store_tt(hash_val, 60, 6, TT_FLAG_LOWERBOUND, None)
     
     entry = bot.tt.get(hash_val)
-    details = ["Testing TT behavior during ProbCut overwrites."]
+    details = ["Testing TT behavior when a deeper entry has no best move."]
     details.append(f"Initial entry stored with best_move: {best_move}")
-    details.append("ProbCut attempts to overwrite with depth=6, best_move=None")
+    details.append("Deeper lower-bound entry attempts to overwrite with best_move=None")
     details.append(f"Resulting TT entry best_move: {entry.best_move}")
     
     expect(entry is not None, "TT entry missing entirely.")
@@ -834,7 +801,7 @@ def case_regression_tt_best_move_preservation():
     details.append(f"Stored TT best_move: {stored_best_move}")
     expect(
         stored_best_move == best_move,
-        f"Regression detected: ProbCut erased the best_move! Expected {best_move}, got {stored_best_move}"
+        f"Regression detected: an entry without a move erased the prior best_move! Expected {best_move}, got {stored_best_move}"
     )
     return details
 
@@ -917,7 +884,7 @@ def case_regression_nmp_mate_blindness():
     return details
 
 
-def case_regression_twofold_as_draw_policy():
+def case_regression_threefold_as_draw_policy():
     # Real history draws when a position has occurred twice already (the
     # third occurrence); a position repeated in this search's own line draws
     # after one prior visit. Exercise both trigger paths and a control case.
@@ -943,8 +910,7 @@ def case_regression_twofold_as_draw_policy():
         f"threefold) should be an immediate draw, but negamax returned {score_real}."
     )
 
-    # 2. Search-path trigger: position never happened for real, but this
-    #    search's own hypothetical line has already visited it once.
+    # A single repeat inside a hypothetical search line is also treated as a draw.
     bot.position_counts = {}
     score_path = bot.negamax(board, 2, -bot.MATE_SCORE, bot.MATE_SCORE,
                               "white", 1, {hash_val}, current_hash=hash_val)
@@ -1274,7 +1240,7 @@ CASES = [
     TestCaseSpec(
         "regression_tt_best_move_preservation",
         "engine_internals",
-        "Verify that _store_tt preserves existing best moves when ProbCut stores a None move.",
+        "Verify that _store_tt preserves a known best move when a lower-bound entry has no move.",
         case_regression_tt_best_move_preservation,
     ),
     TestCaseSpec(
@@ -1291,11 +1257,11 @@ CASES = [
         case_regression_unconditional_soft_see_ordering,
     ),
     TestCaseSpec(
-        "regression_twofold_as_draw_policy",
+        "regression_threefold_as_draw_policy",
         "engine_internals",
         "Verify negamax/qsearch draw a position that occurred twice in real history (threefold) "
         "or once in the current search line, without drawing fresh or once-seen positions.",
-        case_regression_twofold_as_draw_policy,
+        case_regression_threefold_as_draw_policy,
     ),
     TestCaseSpec(
         "regression_no_legal_moves_without_check_qsearch",

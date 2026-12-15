@@ -739,7 +739,7 @@ def is_square_attacked(board, r, c, attacking_color):
                     if piece is not None:
                         if piece.color == attacking_color:
                             if piece.z_idx == 3: return True
-                            break  # Correctly indented! Only breaks on friendly blockers.
+                            break  # Friendly pieces block the rook ray.
 
         if has_bishops:
             # Regular Diagonals
@@ -749,7 +749,7 @@ def is_square_attacked(board, r, c, attacking_color):
                     if piece is not None:
                         if piece.color == attacking_color and piece.z_idx == 2:
                             return True
-                        break      # Correctly indented! Bishops stop at ANY piece.
+                        break      # Bishops stop at the first piece on the ray.
             # ZigZag Diagonals
             for ray in BISHOP_ZIGZAG_RAYS[t_idx]:
                 for cr, cc in ray:

@@ -35,9 +35,9 @@ if PARENT_DIR not in sys.path:
 os.chdir(PARENT_DIR)
 
 from AI import ChessBot, board_hash  # noqa: E402
+from EngineRuntime import DummyEvent, DummyQueue, fen_to_board  # noqa: E402
 from GameLogic import (  # noqa: E402
     Bishop,
-    Board,
     King,
     Knight,
     Pawn,
@@ -50,16 +50,7 @@ from GameLogic import (  # noqa: E402
 
 LOG_FILE = os.path.join(SCRIPT_DIR, "benchmarks.tsv")
 JSON_DIR = os.path.join(SCRIPT_DIR, "benchmark_reports")
-BENCHMARK_SCRIPT_VERSION = "2.1"
-
-PIECE_FROM_FEN = {
-    "p": Pawn,
-    "n": Knight,
-    "b": Bishop,
-    "r": Rook,
-    "q": Queen,
-    "k": King,
-}
+BENCHMARK_SCRIPT_VERSION = "2.2"
 
 STAGE_ORDER = ("opening", "middlegame", "endgame")
 
@@ -71,22 +62,6 @@ class BenchmarkPosition:
     name: str
     fen: str
     note: str = ""
-
-
-class DummyQueue:
-    def put(self, msg):
-        return None
-
-    def empty(self):
-        return True
-
-    def get_nowait(self):
-        return None
-
-
-class DummyEvent:
-    def is_set(self):
-        return False
 
 
 SUITE = [
@@ -178,7 +153,7 @@ SUITE = [
         "MG09",
         "middlegame",
         "Double Rook Pressure",
-        "2r2rk1/pp3ppp/2n1bn2/2qp4/3P4/2NQPN2/PP3PPP/2RR2K1 w",
+        "2r2rk1/pp3ppp/2n1bn2/2qp4/3P4/2N1PN2/PP3PPP/2RR2K1 w",
         "Many candidate moves with a large branching factor.",
     ),
     BenchmarkPosition(
@@ -268,30 +243,7 @@ def parse_args():
 
 
 def load_fen(fen):
-    parts = fen.strip().split()
-    if len(parts) < 2:
-        raise ValueError(f"Invalid FEN-like string: {fen!r}")
-
-    board = Board(setup=False)
-    row = 0
-    col = 0
-    for char in parts[0]:
-        if char == "/":
-            row += 1
-            col = 0
-            continue
-        if char.isdigit():
-            col += int(char)
-            continue
-        piece_cls = PIECE_FROM_FEN.get(char.lower())
-        if piece_cls is None:
-            raise ValueError(f"Unknown FEN piece {char!r} in {fen!r}")
-        color = "white" if char.isupper() else "black"
-        board.add_piece(piece_cls(color), row, col)
-        col += 1
-
-    turn = "white" if parts[1].lower() == "w" else "black"
-    return board, turn
+    return fen_to_board(fen)
 
 
 def detect_engine_version():
@@ -335,6 +287,9 @@ def validate_position(position):
     board, turn = load_fen(position.fen)
     if board.white_king_pos is None or board.black_king_pos is None:
         raise ValueError("Both kings must be present.")
+    passive_color = "black" if turn == "white" else "white"
+    if is_in_check(board, passive_color):
+        raise ValueError(f"Side not to move ({passive_color}) is in check.")
 
     legal_moves = get_all_legal_moves(board, turn)
     if not legal_moves:

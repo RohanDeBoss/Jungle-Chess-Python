@@ -1,4 +1,4 @@
-# OPAI.py (v128.2 - MIN_QSEARCH_PLIES = 4 (baseline))
+# OpponentAI.py (v128.3 - remove unused check-extension counter)
 
 import time
 import random
@@ -24,6 +24,8 @@ from EngineRuntime import (
     get_root_tb_eval_relative,
     incremental_hash,
     report_root_tb_solution,
+    from_tt_score,
+    to_tt_score,
     update_bot_runtime_state,
 )
 
@@ -70,6 +72,7 @@ class OpponentAI:
     tb_probe_limit = 5
     search_depth = 6
     MATE_SCORE = 1000000
+    MATE_BOUND = MATE_SCORE - 1000
     DRAW_SCORE = 0
 
     MAX_Q_SEARCH_DEPTH = 10
@@ -79,7 +82,6 @@ class OpponentAI:
 
     LMR_DEPTH_THRESHOLD = 3
     LMR_MOVE_COUNT_THRESHOLD = 4
-    LMR_REDUCTION = 1
     NMP_MIN_DEPTH = 3
     NMP_BASE_REDUCTION = 2
     NMP_DEPTH_DIVISOR = 6
@@ -88,8 +90,7 @@ class OpponentAI:
     USE_FUTILITY_PRUNING = True
     FUTILITY_MARGIN = 1000 # Lowered for speed at the cost of some tactical loss
 
-    # LAZY RFP TUNED: Restrict to leaf nodes (D1) with a massive Queen+ margin 
-    # to prevent Aspiration Window re-search explosions.
+    # Restrict RFP to leaf nodes with a large margin to limit re-searches.
     USE_REVERSE_FUTILITY_PRUNING = True
     RFP_MAX_DEPTH = 1           
     RFP_MARGIN_PER_DEPTH = 1500
@@ -104,8 +105,6 @@ class OpponentAI:
     BONUS_CAPTURE = 8_000_000
     BONUS_KILLER_1 = 4_000_000
     BONUS_KILLER_2 = 3_000_000
-    BONUS_CONTINUATION = 2_500_000
-    BAD_TACTIC_PENALTY = -2_000_000
     OPENING_TOTAL_PIECE_THRESHOLD = 23
     OPENING_BONUS_MAX_PLY = 1
     OPENING_KNIGHT_DEVELOP_BONUS = 100
@@ -148,9 +147,6 @@ class OpponentAI:
     LONE_BISHOP_PENALTIES = (650, 250, 170, 100, 50)
     EVAL_PAWN_VULNERABILITY_EG = 15
 
-    EVAL_MOBILITY_BISHOP = 4
-    EVAL_MOBILITY_ROOK   = 4
-    EVAL_MOBILITY_QUEEN  = 5
 
     def __init__(self, board, color, position_counts, comm_queue, cancellation_event,
                  bot_name=None, ply_count=0, game_mode="bot", max_moves=200,
@@ -175,7 +171,7 @@ class OpponentAI:
         
         # Always calculate a sensible mask, even if not using time controls.
         if time_left:
-             allocated = (self.time_left / 30.0) + (self.increment * 0.8)
+             allocated = (self.time_left / 30.0) + ((self.increment or 0) * 0.8)
              self.time_check_mask = self._calc_time_check_mask(allocated)
         else:
              self.time_check_mask = 511 # A reasonable default for pondering/fixed-depth
@@ -232,7 +228,7 @@ class OpponentAI:
     def _store_tt(self, hash_val, score, depth, flag, move):
         existing = self.tt.get(hash_val)
         if len(self.tt) > self.TT_MAX_SIZE:
-            self.tt = {}   # <--- INSTANT MEMORY RELEASE
+            self.tt = {}   # Release the prior game's transposition table.
             existing = None
             
         # Age-based replacement: Overwrite if slot is empty, from an older turn, or searched deeper
@@ -566,7 +562,7 @@ class OpponentAI:
                         while not self.cancellation_event.is_set(): time.sleep(0.1)
                         return
 
-                    if best_score_this_iter > self.MATE_SCORE - 1000 and not self.used_heuristic_eval:
+                    if best_score_this_iter > self.MATE_BOUND and not self.used_heuristic_eval:
                         tb_alpha_floor = best_score_this_iter
                     else:
                         tb_alpha_floor = None
@@ -634,7 +630,7 @@ class OpponentAI:
 
         return best_score_this_iter, best_move_this_iter
 
-    def negamax(self, board, depth, alpha, beta, turn, ply, search_path, current_hash=None, prev_move_tuple=None, extensions=0):
+    def negamax(self, board, depth, alpha, beta, turn, ply, search_path, current_hash=None, prev_move_tuple=None):
         self.nodes_searched += 1
         if (self.nodes_searched & self.time_check_mask) == 0:
             if self.cancellation_event.is_set() or (self.stop_time and time.time() > self.stop_time):
@@ -668,8 +664,8 @@ class OpponentAI:
             if tb_score_absolute is not None:
                 self.tb_hits += 1
                 tb_score = tb_score_absolute if turn == 'white' else -tb_score_absolute
-                if tb_score >  self.MATE_SCORE - 1000: return tb_score - ply
-                elif tb_score < -self.MATE_SCORE + 1000: return tb_score + ply
+                if tb_score >  self.MATE_BOUND: return tb_score - ply
+                elif tb_score < -self.MATE_BOUND: return tb_score + ply
                 return tb_score
 
         if is_insufficient_material(board) or self.ply_count + ply >= self.max_moves:
@@ -683,9 +679,7 @@ class OpponentAI:
         # guard became unreachable dead code and has been removed.
 
         if ply > 0 and tt_entry and tt_entry.depth >= depth:
-            tt_score = tt_entry.score
-            if tt_score >  self.MATE_SCORE - 1000: tt_score -= ply
-            elif tt_score < -self.MATE_SCORE + 1000: tt_score += ply
+            tt_score = from_tt_score(tt_entry.score, ply, self.MATE_BOUND)
 
             self.used_heuristic_eval = True
 
@@ -706,7 +700,6 @@ class OpponentAI:
         # --- CHECK EXTENSION with absolute ceiling ---
         if is_in_check_flag and ply < self.MAX_EXTENSION_DEPTH:
             depth      += 1
-            extensions += 1 # Currently unused, just keep cos I cant be bothered removing it
 
         path_added = False
         if hash_val not in search_path:
@@ -719,7 +712,7 @@ class OpponentAI:
             # if the static eval was already computed and cached in the TT.
             # This provides the Elo benefits of RFP at literally zero CPU cost.
             if (self.USE_REVERSE_FUTILITY_PRUNING and depth <= self.RFP_MAX_DEPTH and
-                    not is_in_check_flag and ply > 0 and abs(beta) < self.MATE_SCORE - 1000
+                    not is_in_check_flag and ply > 0 and abs(beta) < self.MATE_BOUND
                     and total_pieces > 6):
                 static_eval = self.eval_tt.get(hash_val)
                 if static_eval is not None:
@@ -728,7 +721,7 @@ class OpponentAI:
                         return static_eval - rfp_margin
 
             if (self.USE_NULL_MOVE_PRUNING and depth >= self.NMP_MIN_DEPTH and
-                    ply > 0 and not is_in_check_flag and abs(beta) < self.MATE_SCORE - 1000
+                    ply > 0 and not is_in_check_flag and abs(beta) < self.MATE_BOUND
                     and total_pieces > 6): # Disabled in endgame to prevent zugzwang blind spots
                 pc = board.piece_counts_z
                 if (pc['white'][1] + pc['white'][2] + pc['white'][3] + pc['white'][4] > 0 and
@@ -741,16 +734,16 @@ class OpponentAI:
                         null_hash  = hash_val ^ ZOBRIST_TURN
                         score = -self.negamax(board, depth - 1 - reduction, -beta, -beta + 1,
                                             opponent_turn, ply + 1, search_path,
-                                            null_hash, None, extensions)
+                                            null_hash, None)
                         if score >= beta: 
                             # Fail-soft return, but clamp false mate scores
                             # (skipping a turn creates hallucinated mate distances)
-                            return score if score < self.MATE_SCORE - 1000 else beta
+                            return score if score < self.MATE_BOUND else beta
 
             # --- FORWARD FUTILITY PRUNING (Original Conservative Version) ---
             futility_prune = False
             if (self.USE_FUTILITY_PRUNING and depth == 1 and not is_in_check_flag and
-                    abs(alpha) < self.MATE_SCORE - 1000 and total_pieces > 6): # Disabled in endgame
+                    abs(alpha) < self.MATE_BOUND and total_pieces > 6): # Disabled in endgame
                 self.used_heuristic_eval = True
                 if static_eval is None:
                     static_eval = self._get_cached_static_eval(board, turn, hash_val)
@@ -857,14 +850,14 @@ class OpponentAI:
 
                 if legal_moves_count == 1:
                     score = -self.negamax(board, search_depth_child, -beta, -alpha,
-                                        opponent_turn, ply + 1, search_path, child_hash, next_prev_tuple, extensions)
+                                        opponent_turn, ply + 1, search_path, child_hash, next_prev_tuple)
                 else: # Principal Variation Search (PVS)
                     score = -self.negamax(board, search_depth_child, -(alpha + 1), -alpha,
-                                        opponent_turn, ply + 1, search_path, child_hash, next_prev_tuple, extensions)
+                                        opponent_turn, ply + 1, search_path, child_hash, next_prev_tuple)
                     if score > alpha:
                         if reduction > 0 or score < beta:
                             score = -self.negamax(board, depth - 1, -beta, -alpha,
-                                                opponent_turn, ply + 1, search_path, child_hash, next_prev_tuple, extensions)
+                                                opponent_turn, ply + 1, search_path, child_hash, next_prev_tuple)
 
                 board.unmake_move(record)
 
@@ -891,7 +884,7 @@ class OpponentAI:
                             # Gravity update for the successful move
                             ht[f_sq][t_sq] += bonus - (ht[f_sq][t_sq] * bonus) // 2_000_000
                             
-                            # --- FIXED: Update Continuation History ---
+                            # Update continuation history for the successful move.
                             if prev_move_tuple:
                                 prev_move, prev_pt_idx = prev_move_tuple
                                 pr, pc = prev_move[1]
@@ -917,18 +910,14 @@ class OpponentAI:
                                         ch_table = self.continuation_history[c_idx][prev_pt_idx][prev_to_sq][f_mp_idx]
                                         ch_table[ft] -= bonus + (ch_table[ft] * bonus) // 64_000
 
-                    sto = best_score
-                    if sto >  self.MATE_SCORE - 1000: sto = best_score + ply
-                    elif sto < -self.MATE_SCORE + 1000: sto = best_score - ply
+                    sto = to_tt_score(best_score, ply, self.MATE_BOUND)
                     self._store_tt(hash_val, sto, depth, TT_FLAG_LOWERBOUND, move)
                     return best_score
 
             if legal_moves_count == 0:
                 return -self.MATE_SCORE + ply
 
-            sto = best_score
-            if sto >  self.MATE_SCORE - 1000: sto = best_score + ply
-            elif sto < -self.MATE_SCORE + 1000: sto = best_score - ply
+            sto = to_tt_score(best_score, ply, self.MATE_BOUND)
             flag = TT_FLAG_EXACT if best_score > original_alpha else TT_FLAG_UPPERBOUND
             self._store_tt(hash_val, sto, depth, flag, best_move_for_node)
             return best_score
@@ -956,9 +945,7 @@ class OpponentAI:
         tt_entry = self.tt.get(hash_val)
 
         if tt_entry:
-            tt_score = tt_entry.score
-            if tt_score >  self.MATE_SCORE - 1000: tt_score -= ply
-            elif tt_score < -self.MATE_SCORE + 1000: tt_score += ply
+            tt_score = from_tt_score(tt_entry.score, ply, self.MATE_BOUND)
             if tt_entry.flag == TT_FLAG_EXACT: return tt_score
             if tt_entry.flag == TT_FLAG_LOWERBOUND and tt_score >= beta: return tt_score
             if tt_entry.flag == TT_FLAG_UPPERBOUND and tt_score <= alpha: return tt_score
@@ -968,8 +955,8 @@ class OpponentAI:
             if tb_score_absolute is not None:
                 self.tb_hits += 1
                 tb_score = tb_score_absolute if turn == 'white' else -tb_score_absolute
-                if tb_score >  self.MATE_SCORE - 1000: return tb_score - ply
-                elif tb_score < -self.MATE_SCORE + 1000: return tb_score + ply
+                if tb_score >  self.MATE_BOUND: return tb_score - ply
+                elif tb_score < -self.MATE_BOUND: return tb_score + ply
                 return tb_score
 
         if is_insufficient_material(board): return self.DRAW_SCORE

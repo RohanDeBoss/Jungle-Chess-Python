@@ -28,6 +28,9 @@ from GameLogic import (
 )
 import AI
 from AI import board_hash
+from EngineRuntime import (
+    board_to_fen, fen_to_board, build_flat_pst_tables, DummyQueue, DummyEvent,
+)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # CONFIGURATION
@@ -76,25 +79,10 @@ PARAM_BOUNDS  = [
 ]
 
 def _rebuild_flat_psts() -> None:
-    PST = AI.PIECE_SQUARE_TABLES
-    for pt in [Pawn, Knight, Bishop, Rook, Queen, King]:
-        mg_val = AI.MG_PIECE_VALUES[pt]
-        eg_val = AI.EG_PIECE_VALUES[pt]
-        if pt == Pawn:
-            mg_table = PST[Pawn];          eg_table = PST['pawn_endgame']
-        elif pt == King:
-            mg_table = PST['king_midgame']; eg_table = PST['king_endgame']
-        else:
-            mg_table = PST[pt];            eg_table = PST[pt]
-        for r in range(8):
-            for c in range(8):
-                sq_w = r * 8 + c
-                sq_b = (7 - r) * 8 + c
-                z = pt.z_idx
-                AI.FLAT_PST_MG_WHITE[z][sq_w] = mg_val + mg_table[r][c]
-                AI.FLAT_PST_MG_BLACK[z][sq_b] = mg_val + mg_table[r][c]
-                AI.FLAT_PST_EG_WHITE[z][sq_w] = eg_val + eg_table[r][c]
-                AI.FLAT_PST_EG_BLACK[z][sq_b] = eg_val + eg_table[r][c]
+    (AI.FLAT_PST_MG_WHITE, AI.FLAT_PST_MG_BLACK,
+     AI.FLAT_PST_EG_WHITE, AI.FLAT_PST_EG_BLACK) = build_flat_pst_tables(
+        AI.MG_PIECE_VALUES, AI.EG_PIECE_VALUES, AI.PIECE_SQUARE_TABLES
+    )
 
 def patch_ai_values(mg_vals: dict, eg_vals: dict) -> None:
     for cls in PIECE_CLASSES:
@@ -124,58 +112,12 @@ def vec_to_vals(vec: list) -> tuple:
 # BOARD SERIALISATION
 # ═══════════════════════════════════════════════════════════════════════════════
 
-_CLS_TO_CHAR = {Pawn: 'P', Knight: 'N', Bishop: 'B', Rook: 'R', Queen: 'Q', King: 'K'}
-_CHAR_TO_CLS = {v: k for k, v in _CLS_TO_CHAR.items()}
-
-def board_to_fen(board: Board, turn: str) -> str:
-    fen = ''
-    for r in range(ROWS):
-        empty = 0
-        for c in range(COLS):
-            piece = board.grid[r][c]
-            if piece is None:
-                empty += 1
-            else:
-                if empty:
-                    fen += str(empty)
-                    empty = 0
-                ch = _CLS_TO_CHAR[type(piece)]
-                fen += ch if piece.color == 'white' else ch.lower()
-        if empty:
-            fen += str(empty)
-        if r < ROWS - 1:
-            fen += '/'
-    return fen + (' w' if turn == 'white' else ' b')
-
-def fen_to_board(fen_str: str) -> tuple:
-    parts      = fen_str.split(' ')
-    board_part = parts[0]
-    turn       = 'white' if parts[1] == 'w' else 'black'
-    board      = Board(setup=False)
-    r = c = 0
-    for ch in board_part:
-        if ch == '/':
-            r += 1; c = 0
-        elif ch.isdigit():
-            c += int(ch)
-        else:
-            color = 'white' if ch.isupper() else 'black'
-            board.add_piece(_CHAR_TO_CLS[ch.upper()](color), r, c)
-            c += 1
-    return board, turn
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # SELF-PLAY GAME GENERATION
 # ═══════════════════════════════════════════════════════════════════════════════
 
 # Mock classes to prevent "Daemonic Process" MP crashes on Windows
-class DummyQueue:
-    def put(self, item): pass
-
-class DummyEvent:
-    def is_set(self): return False
-    def clear(self): pass
-
 _bot_singleton = None
 
 def _get_bot() -> AI.ChessBot:
@@ -269,9 +211,9 @@ def _play_one_game(args: tuple) -> tuple:
             if total_pieces <= TB_ADJUDICATION_PIECES:
                 tb_score_abs = bot.tb_manager.probe(board, turn)
                 if tb_score_abs is not None:
-                    if tb_score_abs > bot.MATE_SCORE - 1000:
+                    if tb_score_abs > bot.MATE_BOUND:
                         outcome = 1.0  # White Wins
-                    elif tb_score_abs < -(bot.MATE_SCORE - 1000):
+                    elif tb_score_abs < -bot.MATE_BOUND:
                         outcome = 0.0  # Black Wins
                     else:
                         outcome = 0.5  # Draw
@@ -520,7 +462,7 @@ def print_ai_dicts(mg: dict, eg: dict, header: str = "", orig_mg: dict = None, o
 
 def main():
     print("═" * 60, flush=True)
-    print(f"  Jungle Chess Piece Value Auto-Tuner  (v3.1)", flush=True)
+    print(f"  Jungle Chess Piece Value Auto-Tuner  (v3.5)", flush=True)
     print(f"  Full AI Depth {GENERATION_DEPTH}  |  "
           f"{GAMES_TO_GENERATE} games  |  {NUM_WORKERS} workers", flush=True)
     print("═" * 60, flush=True)

@@ -1,6 +1,5 @@
-# EngineRuntime.py (v1.9 - Robust aspiration suite writes)
+# EngineRuntime.py (v2.0 - shared FEN and atomic JSON helpers)
 
-import gc
 import glob
 import inspect
 import json
@@ -12,7 +11,7 @@ import traceback
 from collections import namedtuple
 
 from GameLogic import (
-    ROWS, COLS, Pawn, Knight, Bishop, Rook, Queen, King,
+    ROWS, COLS, Board, Pawn, Knight, Bishop, Rook, Queen, King,
     format_move_san, get_all_legal_moves, has_legal_moves, is_insufficient_material,
     is_in_check,
 )
@@ -40,11 +39,10 @@ def initialize_zobrist_table():
     global ZOBRIST_ARRAY, ZOBRIST_TURN
     if ZOBRIST_ARRAY is not None:
         return
-    random.seed(42)
-    ZOBRIST_ARRAY = [[[[random.getrandbits(64) for _ in range(8)] for _ in range(8)]
+    rng = random.Random(42)
+    ZOBRIST_ARRAY = [[[[rng.getrandbits(64) for _ in range(8)] for _ in range(8)]
                       for _ in range(6)] for _ in range(2)]
-    ZOBRIST_TURN = random.getrandbits(64)
-    random.seed()
+    ZOBRIST_TURN = rng.getrandbits(64)
 
 
 initialize_zobrist_table()
@@ -126,6 +124,78 @@ def board_to_fen(board, turn):
     return fen + (" w" if turn == "white" else " b")
 
 
+_FEN_CHAR_TO_CLASS = {char.lower(): cls for cls, char in _CLS_TO_CHAR.items()}
+
+
+def fen_to_board(fen):
+    """Build a board from this project's placement-and-turn FEN format."""
+    parts = fen.strip().split()
+    if not parts or (len(parts) > 1 and parts[1].lower() not in ("w", "b")):
+        raise ValueError(f"Invalid FEN-like string: {fen!r}")
+
+    board = Board(setup=False)
+    row = col = 0
+    for char in parts[0]:
+        if char == "/":
+            row += 1
+            col = 0
+            if row >= ROWS:
+                raise ValueError(f"Too many rows in FEN-like string: {fen!r}")
+        elif char.isdigit():
+            col += int(char)
+            if col > COLS:
+                raise ValueError(f"Too many columns in FEN-like string: {fen!r}")
+        else:
+            piece_cls = _FEN_CHAR_TO_CLASS.get(char.lower())
+            if piece_cls is None or not (0 <= row < ROWS and 0 <= col < COLS):
+                raise ValueError(f"Invalid piece placement in FEN-like string: {fen!r}")
+            color = "white" if char.isupper() else "black"
+            board.add_piece(piece_cls(color), row, col)
+            col += 1
+    turn = parts[1].lower() if len(parts) > 1 else "w"
+    return board, "white" if turn == "w" else "black"
+
+
+class DummyQueue:
+    def put(self, _item):
+        pass
+
+    def empty(self):
+        return True
+
+    def get_nowait(self):
+        return None
+
+
+class DummyEvent:
+    def is_set(self):
+        return False
+
+    def clear(self):
+        pass
+
+
+PONDER_SEARCH_DEPTH = 99
+
+
+def to_tt_score(score, ply, mate_bound):
+    """Normalize a mate score before storing it in the transposition table."""
+    if score > mate_bound:
+        return score + ply
+    if score < -mate_bound:
+        return score - ply
+    return score
+
+
+def from_tt_score(score, ply, mate_bound):
+    """Restore a transposition-table mate score for the current search ply."""
+    if score > mate_bound:
+        return score - ply
+    if score < -mate_bound:
+        return score + ply
+    return score
+
+
 def make_ai_series_benchmark_position(board, turn, game_number, ply_index):
     """Record an eligible legal AI-vs-OP position from the first 50 plies."""
     if ply_index > ASPIRATION_SAMPLE_MAX_PLY:
@@ -203,33 +273,32 @@ def write_aspiration_position_suite(out_path, position_records, game_count, targ
         },
         "positions": selected,
     }
-    temp_path = f"{out_path}.{os.getpid()}.{time.time_ns()}.tmp"
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    return atomic_write_json(out_path, payload), selected
+
+
+def atomic_write_json(path, data):
+    """Write JSON then atomically replace the destination, tolerating file locks."""
+    temp_path = f"{path}.{os.getpid()}.{time.time_ns()}.tmp"
     try:
         with open(temp_path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
+            json.dump(data, handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
+        for attempt in range(6):
+            try:
+                os.replace(temp_path, path)
+                return path
+            except PermissionError:
+                if attempt < 5:
+                    time.sleep(0.1 * (attempt + 1))
+        return temp_path
     except Exception:
         try:
             os.remove(temp_path)
         except OSError:
             pass
         raise
-    for attempt in range(6):
-        try:
-            os.replace(temp_path, out_path)
-            return out_path, selected
-        except PermissionError:
-            if attempt < 5:
-                time.sleep(0.1 * (attempt + 1))
-        except Exception:
-            try:
-                os.remove(temp_path)
-            except OSError:
-                pass
-            raise
-    return temp_path, selected
 
 
 def _find_opening_book_files():
@@ -326,7 +395,7 @@ def update_bot_runtime_state(bot, board, color, position_counts, comm_queue,
     configure_tablebase(bot, kwargs.get("use_tablebase", True))
 
     if bot.time_left:
-        allocated = (bot.time_left / 30.0) + (bot.increment * 0.8)
+        allocated = (bot.time_left / 30.0) + ((bot.increment or 0) * 0.8)
         bot.time_check_mask = calc_time_check_mask(allocated)
     else:
         bot.time_check_mask = 511
@@ -341,7 +410,7 @@ def accepted_bot_kwargs(bot_class, values):
 
 
 def run_bot_turn(bot):
-    if bot.search_depth == 99:
+    if bot.search_depth == PONDER_SEARCH_DEPTH:
         bot.ponder_indefinitely()
     else:
         bot.make_move()
@@ -635,8 +704,8 @@ def get_best_tablebase_move_with_eval(bot):
             if score_abs is None: return None, None
             bot.tb_hits += 1
             score = score_abs if bot.color == 'white' else -score_abs
-            if score > bot.MATE_SCORE - 1000: score -= 1
-            elif score < -bot.MATE_SCORE + 1000: score += 1
+            if score > bot.MATE_BOUND: score -= 1
+            elif score < -bot.MATE_BOUND: score += 1
 
         if score > best_score:
             best_score = score
@@ -654,12 +723,12 @@ def report_root_tb_solution(bot, tb_move, tb_eval, perfect_play=False, emit_move
     if not tb_move: return False
     root_tb_eval  = get_root_tb_eval_relative(bot)
     display_eval  = root_tb_eval if root_tb_eval is not None else tb_eval
-    if tb_eval > bot.MATE_SCORE - 1000: display_eval = tb_eval
+    if tb_eval > bot.MATE_BOUND: display_eval = tb_eval
 
     eval_for_ui = display_eval if bot.color == 'white' else -display_eval
     suffix      = " (Perfect Play)" if perfect_play else ""
     
-    if abs(eval_for_ui) > bot.MATE_SCORE - 1000:
+    if abs(eval_for_ui) > bot.MATE_BOUND:
         mate_in = (bot.MATE_SCORE - abs(eval_for_ui) + 1) // 2
         sign = "+" if eval_for_ui > 0 else "-"
         eval_str = f"{sign}M{mate_in}"

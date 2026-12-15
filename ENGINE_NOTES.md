@@ -120,9 +120,10 @@ never actually occur during normal search on a reachable position. They are
 not wrong to have — they're a cheap fast-path stand-in for the more
 expensive "did I deliver checkmate" computation, and they're harmless to
 leave in place — but removing them (as done in `AI.py` v118) is a safe,
-verified simplification, not a behavioral change. `AI.py` v117/v118 and
-`OPAI.py` are provably equivalent in every search decision on any position
-the UI will ever hand them.
+verified simplification at that time. The historical equivalence check
+covered `AI.py` v117/v118 and the then-current `OPAI.py` only. Current
+`AI.py` and `OpponentAI.py` have since diverged in search and evaluation
+tuning; do not assume they make identical decisions.
 
 ### 2.3 Where this *used* to be false, and why it isn't anymore
 

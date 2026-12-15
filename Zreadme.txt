@@ -32,6 +32,10 @@ If your opponent has no legal moves, you win immediately — functionally
 identical to a king-capture variant, except the king is never actually
 taken off the board.
 
+The game is also drawn when the same position occurs three times, when only
+the two kings remain, or when the game reaches 200 plies without another
+terminal result.
+
 - **Quiet Checkmates & King-Delivered Mates:** Because a terminal loss is
   defined strictly as "0 legal moves," a checkmate can be delivered by a
   quiet move (including a 2-square King step) that cuts off the opponent's

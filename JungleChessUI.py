@@ -1,4 +1,4 @@
-# JungleChessUI.py (v18.2 - series timing and worker-error handling)
+# JungleChessUI.py (v18.3 - shared ponder and mate-bound constants)
 
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -13,6 +13,8 @@ from AI import ChessBot, board_hash
 from OpponentAI import OpponentAI
 from EngineRuntime import (
     OPENING_BOOK_FILENAME,
+    PONDER_SEARCH_DEPTH,
+    fen_to_board,
     persistent_worker,
     generate_pgn,
     generate_series_opening_sequence,
@@ -30,8 +32,6 @@ class GameMode(Enum):
     HUMAN_VS_BOT   = "bot"
     HUMAN_VS_HUMAN = "human"
     AI_VS_AI       = "ai_vs_ai"
-
-_FEN_CHAR_TO_CLASS = {'p': Pawn, 'n': Knight, 'b': Bishop, 'r': Rook, 'q': Queen, 'k': King}
 
 # ---------------------------------------------------------------------------
 # Main application
@@ -713,23 +713,12 @@ class EnhancedChessApp:
         fen = self.fen_entry.get().strip()
         if not fen:
             return False
-        parts = fen.split()
         self._stop_ai_process()
-        self.board = Board(setup=False)
-        r = c = 0
-        for ch in parts[0]:
-            if ch == '/':
-                r += 1; c = 0
-            elif ch.isdigit():
-                c += int(ch)
-            else:
-                pc = _FEN_CHAR_TO_CLASS.get(ch.lower())
-                if pc is None or not (0 <= r < ROWS and 0 <= c < COLS):
-                    self._reject_fen(fen, f"Unrecognised piece or off-board square near '{ch}'.")
-                    return False
-                self.board.add_piece(pc("white" if ch.isupper() else "black"), r, c)
-                c += 1
-        self.turn = "white" if (parts[1] if len(parts) > 1 else 'w').lower() == 'w' else "black"
+        try:
+            self.board, self.turn = fen_to_board(fen)
+        except ValueError as exc:
+            self._reject_fen(fen, str(exc))
+            return False
         
         # --- JUNGLE CHESS LEGALITY CHECK ---
         all_pieces = self.board.white_pieces + self.board.black_pieces
@@ -1394,7 +1383,7 @@ class EnhancedChessApp:
             sfx = ""
         else:
             sfx = f" ({depth})" if isinstance(depth, str) else f" (D{depth})"
-        if abs(eval_score) > 990000:
+        if abs(eval_score) > ChessBot.MATE_BOUND:
             n = (1000000 - abs(eval_score) + 1) // 2
             self.eval_score_label.config(text=f"{'+' if eval_score > 0 else '-'}M{n}{sfx}")
             return
@@ -1481,9 +1470,9 @@ class EnhancedChessApp:
         score, depth, pv_san_list, pv_raw = msg[1], msg[2], msg[3], msg[4]
         self.current_pv_raw = pv_raw
         self.current_pv_san = pv_san_list
-        if score > 990000:
+        if score > ChessBot.MATE_BOUND:
             sd = f"+M{(1000000 - score + 1) // 2}"
-        elif score < -990000:
+        elif score < -ChessBot.MATE_BOUND:
             sd = f"-M{(score + 1000000 + 1) // 2}"
         else:
             sd = f"{score / 100:+.2f}"
@@ -1597,7 +1586,7 @@ class EnhancedChessApp:
                 or not self.analysis_mode_var.get()
                 or self.game_mode.get() != GameMode.HUMAN_VS_HUMAN.value):
             return
-        self._start_ai_process(ChessBot, self.ANALYSIS_AI_NAME, 99)
+        self._start_ai_process(ChessBot, self.ANALYSIS_AI_NAME, PONDER_SEARCH_DEPTH)
 
     # ------------------------------------------------------------------ misc helpers
     def _on_time_slider_release(self, event=None):

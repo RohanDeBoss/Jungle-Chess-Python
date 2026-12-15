@@ -1,4 +1,4 @@
-# AspirationTuner.py (v1.3 - AI-series suite support)
+# AspirationTuner.py (v1.4 - shared atomic JSON saves)
 """GUI benchmark for tuning ChessBot.ASP_WINDOW_INIT.
 
 Run this file directly. It compares candidate aspiration windows over a fixed
@@ -38,7 +38,7 @@ os.chdir(PROJECT_DIR)
 
 import AI  # noqa: E402
 import benchmark2  # noqa: E402
-from EngineRuntime import SearchCancelledException  # noqa: E402
+from EngineRuntime import SearchCancelledException, atomic_write_json  # noqa: E402
 from GameLogic import get_all_legal_moves, is_in_check  # noqa: E402
 
 
@@ -239,34 +239,23 @@ def _atomic_save(path: str, data: dict) -> str:
     """
     global _LAST_RECOVERY_CHECKPOINT
 
-    temp_path = f"{path}.{os.getpid()}.{time.time_ns()}.tmp"
-    with open(temp_path, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=2)
-        handle.flush()
-        os.fsync(handle.fileno())
-
-    for attempt in range(6):
-        try:
-            os.replace(temp_path, path)
-            if _LAST_RECOVERY_CHECKPOINT:
-                try:
-                    os.remove(_LAST_RECOVERY_CHECKPOINT)
-                except OSError:
-                    pass
-            _LAST_RECOVERY_CHECKPOINT = None
-            return path
-        except PermissionError:
-            if attempt < 5:
-                time.sleep(0.1 * (attempt + 1))
-
+    saved_path = atomic_write_json(path, data)
+    if saved_path == path:
+        if _LAST_RECOVERY_CHECKPOINT:
+            try:
+                os.remove(_LAST_RECOVERY_CHECKPOINT)
+            except OSError:
+                pass
+        _LAST_RECOVERY_CHECKPOINT = None
+        return path
     previous_recovery = _LAST_RECOVERY_CHECKPOINT
-    _LAST_RECOVERY_CHECKPOINT = temp_path
-    if previous_recovery and previous_recovery != temp_path:
+    _LAST_RECOVERY_CHECKPOINT = saved_path
+    if previous_recovery and previous_recovery != saved_path:
         try:
             os.remove(previous_recovery)
         except OSError:
             pass
-    return temp_path
+    return saved_path
 
 
 def _compare_to_baseline(candidate_trials: list[dict], baseline_trials: list[dict]) -> dict:

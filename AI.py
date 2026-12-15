@@ -1,4 +1,4 @@
-# AI.py (v128.8 - avoid aspiration retries on immediate mate)
+# AI.py (v128.9 - named mate bound and shared runtime constants)
 
 import time
 import random
@@ -50,6 +50,7 @@ class ChessBot:
     tb_probe_limit = 5
     search_depth = 6
     MATE_SCORE = 1000000
+    MATE_BOUND = MATE_SCORE - 1000
     DRAW_SCORE = 0
 
     MAX_Q_SEARCH_DEPTH = 10  # Now strictly measures relative capture plies below the leaf
@@ -66,8 +67,7 @@ class ChessBot:
     USE_FUTILITY_PRUNING = True
     FUTILITY_MARGIN = 1000 # Lowered for speed at the cost of some tactical loss
 
-    # LAZY RFP TUNED: Restrict to leaf nodes (D1) with a massive Queen+ margin 
-    # to prevent Aspiration Window re-search explosions.
+    # Restrict RFP to leaf nodes with a large margin to limit re-searches.
     USE_REVERSE_FUTILITY_PRUNING = True
     RFP_MAX_DEPTH = 1           
     RFP_MARGIN_PER_DEPTH = 1500
@@ -147,7 +147,7 @@ class ChessBot:
         
         # Always calculate a sensible mask, even if not using time controls.
         if time_left:
-             allocated = (self.time_left / 30.0) + (self.increment * 0.8)
+             allocated = (self.time_left / 30.0) + ((self.increment or 0) * 0.8)
              self.time_check_mask = self._calc_time_check_mask(allocated)
         else:
              self.time_check_mask = 511 # A reasonable default for pondering/fixed-depth
@@ -204,7 +204,7 @@ class ChessBot:
     def _store_tt(self, hash_val, score, depth, flag, move):
         existing = self.tt.get(hash_val)
         if len(self.tt) > self.TT_MAX_SIZE:
-            self.tt = {}   # <--- INSTANT MEMORY RELEASE
+            self.tt = {}   # Release the prior game's transposition table.
             existing = None
             
         # Age-based replacement: Overwrite if slot is empty, from an older turn, or searched deeper
@@ -355,9 +355,9 @@ class ChessBot:
                 if score_abs is None:
                     continue
                 score_rel = score_abs if turn == 'white' else -score_abs
-                if score_rel > self.MATE_SCORE - 1000:
+                if score_rel > self.MATE_BOUND:
                     score_rel -= 1
-                elif score_rel < -self.MATE_SCORE + 1000:
+                elif score_rel < -self.MATE_BOUND:
                     score_rel += 1
 
             if score_rel > best_score:
@@ -477,7 +477,7 @@ class ChessBot:
 
         root_abs = self.tb_manager.probe(self.board, self.color)
         display_eval = (root_abs if self.color == 'white' else -root_abs) if root_abs is not None else tb_eval
-        if tb_eval > self.MATE_SCORE - 1000:
+        if tb_eval > self.MATE_BOUND:
             display_eval = tb_eval
 
         eval_for_ui = display_eval if self.color == 'white' else -display_eval
@@ -671,7 +671,7 @@ class ChessBot:
                         while not self.cancellation_event.is_set(): time.sleep(0.1)
                         return
 
-                    if best_score_this_iter > self.MATE_SCORE - 1000 and not self.used_heuristic_eval:
+                    if best_score_this_iter > self.MATE_BOUND and not self.used_heuristic_eval:
                         tb_alpha_floor = best_score_this_iter
                     else:
                         tb_alpha_floor = None
@@ -781,8 +781,8 @@ class ChessBot:
             if tb_score_absolute is not None:
                 self.tb_hits += 1
                 tb_score = tb_score_absolute if turn == 'white' else -tb_score_absolute
-                if tb_score >  self.MATE_SCORE - 1000: return tb_score - ply
-                elif tb_score < -self.MATE_SCORE + 1000: return tb_score + ply
+                if tb_score >  self.MATE_BOUND: return tb_score - ply
+                elif tb_score < -self.MATE_BOUND: return tb_score + ply
                 return tb_score
 
         if is_insufficient_material(board) or self.ply_count + ply >= self.max_moves:
@@ -792,9 +792,7 @@ class ChessBot:
         tt_entry = self.tt.get(hash_val)
 
         if ply > 0 and tt_entry and tt_entry.depth >= depth:
-            tt_score = tt_entry.score
-            if tt_score >  self.MATE_SCORE - 1000: tt_score -= ply
-            elif tt_score < -self.MATE_SCORE + 1000: tt_score += ply
+            tt_score = from_tt_score(tt_entry.score, ply, self.MATE_BOUND)
 
             self.used_heuristic_eval = True
 
@@ -827,7 +825,7 @@ class ChessBot:
             # if the static eval was already computed and cached in the TT.
             # This provides the Elo benefits of RFP at literally zero CPU cost.
             if (self.USE_REVERSE_FUTILITY_PRUNING and depth <= self.RFP_MAX_DEPTH and
-                    not is_in_check_flag and ply > 0 and abs(beta) < self.MATE_SCORE - 1000
+                    not is_in_check_flag and ply > 0 and abs(beta) < self.MATE_BOUND
                     and total_pieces > 6):
                 static_eval = self.eval_tt.get(hash_val)
                 if static_eval is not None:
@@ -836,7 +834,7 @@ class ChessBot:
                         return static_eval - rfp_margin
 
             if (self.USE_NULL_MOVE_PRUNING and depth >= self.NMP_MIN_DEPTH and
-                    ply > 0 and not is_in_check_flag and abs(beta) < self.MATE_SCORE - 1000
+                    ply > 0 and not is_in_check_flag and abs(beta) < self.MATE_BOUND
                     and total_pieces > 6): # Disabled in endgame to prevent zugzwang blind spots
                 pc = board.piece_counts_z
                 if (pc['white'][1] + pc['white'][2] + pc['white'][3] + pc['white'][4] > 0 and
@@ -853,12 +851,12 @@ class ChessBot:
                         if score >= beta: 
                             # Fail-soft return, but clamp false mate scores
                             # (skipping a turn creates hallucinated mate distances)
-                            return score if score < self.MATE_SCORE - 1000 else beta
+                            return score if score < self.MATE_BOUND else beta
 
             # --- FORWARD FUTILITY PRUNING (Original Conservative Version) ---
             futility_prune = False
             if (self.USE_FUTILITY_PRUNING and depth == 1 and not is_in_check_flag and
-                    abs(alpha) < self.MATE_SCORE - 1000 and total_pieces > 6): # Disabled in endgame
+                    abs(alpha) < self.MATE_BOUND and total_pieces > 6): # Disabled in endgame
                 self.used_heuristic_eval = True
                 if static_eval is None:
                     static_eval = self._get_cached_static_eval(board, turn, hash_val)
@@ -999,7 +997,7 @@ class ChessBot:
                             # Gravity update for the successful move
                             ht[f_sq][t_sq] += bonus - (ht[f_sq][t_sq] * bonus) // 2_000_000
                             
-                            # --- FIXED: Update Continuation History ---
+                            # Update continuation history for the successful move.
                             if prev_move_tuple:
                                 prev_move, prev_pt_idx = prev_move_tuple
                                 pr, pc = prev_move[1]
@@ -1025,18 +1023,14 @@ class ChessBot:
                                         ch_table = self.continuation_history[c_idx][prev_pt_idx][prev_to_sq][f_mp_idx]
                                         ch_table[ft] -= bonus + (ch_table[ft] * bonus) // 64_000
 
-                    sto = best_score
-                    if sto >  self.MATE_SCORE - 1000: sto = best_score + ply
-                    elif sto < -self.MATE_SCORE + 1000: sto = best_score - ply
+                    sto = to_tt_score(best_score, ply, self.MATE_BOUND)
                     self._store_tt(hash_val, sto, depth, TT_FLAG_LOWERBOUND, move)
                     return best_score
 
             if legal_moves_count == 0:
                 return -self.MATE_SCORE + ply
 
-            sto = best_score
-            if sto >  self.MATE_SCORE - 1000: sto = best_score + ply
-            elif sto < -self.MATE_SCORE + 1000: sto = best_score - ply
+            sto = to_tt_score(best_score, ply, self.MATE_BOUND)
             flag = TT_FLAG_EXACT if best_score > original_alpha else TT_FLAG_UPPERBOUND
             self._store_tt(hash_val, sto, depth, flag, best_move_for_node)
             return best_score
@@ -1060,9 +1054,7 @@ class ChessBot:
         tt_entry = self.tt.get(hash_val)
 
         if tt_entry:
-            tt_score = tt_entry.score
-            if tt_score >  self.MATE_SCORE - 1000: tt_score -= ply
-            elif tt_score < -self.MATE_SCORE + 1000: tt_score += ply
+            tt_score = from_tt_score(tt_entry.score, ply, self.MATE_BOUND)
             if tt_entry.flag == TT_FLAG_EXACT: return tt_score
             if tt_entry.flag == TT_FLAG_LOWERBOUND and tt_score >= beta: return tt_score
             if tt_entry.flag == TT_FLAG_UPPERBOUND and tt_score <= alpha: return tt_score
@@ -1072,8 +1064,8 @@ class ChessBot:
             if tb_score_absolute is not None:
                 self.tb_hits += 1
                 tb_score = tb_score_absolute if turn == 'white' else -tb_score_absolute
-                if tb_score >  self.MATE_SCORE - 1000: return tb_score - ply
-                elif tb_score < -self.MATE_SCORE + 1000: return tb_score + ply
+                if tb_score >  self.MATE_BOUND: return tb_score - ply
+                elif tb_score < -self.MATE_BOUND: return tb_score + ply
                 return tb_score
 
         if is_insufficient_material(board): return self.DRAW_SCORE

@@ -1,13 +1,14 @@
-# book_generator.py (v4.3 - Resume bug fix)
+# book_generator.py (v4.4 - derive book filenames from settings)
 
 import os
 import json
 import time
 import math
 import multiprocessing as mp
-from GameLogic import Board, Pawn, Knight, Bishop, Rook, Queen, King, get_all_legal_moves, format_move_san, ROWS, COLS
+from GameLogic import Board, Pawn, Knight, Bishop, Rook, Queen, King, get_all_legal_moves, format_move_san
 import AI
 from AI import board_hash
+from EngineRuntime import board_to_fen, fen_to_board, DummyQueue, DummyEvent
 
 
 # Ensure the book saves to the correct directory
@@ -15,72 +16,25 @@ BOOK_DIR         = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ope
 if not os.path.exists(BOOK_DIR):
     os.makedirs(BOOK_DIR)
     
-BOOK_FILE        = os.path.join(BOOK_DIR, "opening_book_6-3-8-2-300.json")
-PARTIAL_BOOK_FILE= os.path.join(BOOK_DIR, "opening_book_6-3-8-2-300_partial.json")
 BOOK_PLY_DEPTH   = 6    # 6 plies = 3 full moves
 BRANCHING_FACTOR = 3    # Top 3 responses prevents exponential explosion
 SEARCH_DEPTH     = 8    # Deep enough to avoid tactical blunders in side-lines
 ROOT_DEPTH_BONUS = 2    # Extra depth added ONLY to Ply 0 and Ply 1
 EVAL_TOLERANCE   = 300  # Discard moves that are worse than the best by 3 pawns
+BOOK_FILE        = os.path.join(BOOK_DIR, f"opening_book_{BOOK_PLY_DEPTH}-{BRANCHING_FACTOR}-{SEARCH_DEPTH}-{ROOT_DEPTH_BONUS}-{EVAL_TOLERANCE}.json")
+PARTIAL_BOOK_FILE= os.path.join(BOOK_DIR, f"opening_book_{BOOK_PLY_DEPTH}-{BRANCHING_FACTOR}-{SEARCH_DEPTH}-{ROOT_DEPTH_BONUS}-{EVAL_TOLERANCE}_partial.json")
 
 
-_CLS_TO_CHAR = {Pawn: 'P', Knight: 'N', Bishop: 'B', Rook: 'R', Queen: 'Q', King: 'K'}
-_FEN_CHAR_TO_CLASS = {'p': Pawn, 'n': Knight, 'b': Bishop, 'r': Rook, 'q': Queen, 'k': King}
-
-def board_to_fen(board: Board, turn: str) -> str:
-    fen = ''
-    for r in range(ROWS):
-        empty = 0
-        for c in range(COLS):
-            piece = board.grid[r][c]
-            if piece is None:
-                empty += 1
-            else:
-                if empty:
-                    fen += str(empty)
-                    empty = 0
-                ch = _CLS_TO_CHAR[type(piece)]
-                fen += ch if piece.color == 'white' else ch.lower()
-        if empty:
-            fen += str(empty)
-        if r < ROWS - 1:
-            fen += '/'
-    return fen + (' w' if turn == 'white' else ' b')
-
-def fen_to_board(fen: str):
-    parts = fen.split()
-    board = Board(setup=False)
-    r = c = 0
-    for ch in parts[0]:
-        if ch == '/':
-            r += 1; c = 0
-        elif ch.isdigit():
-            c += int(ch)
-        else:
-            pc = _FEN_CHAR_TO_CLASS[ch.lower()]
-            board.add_piece(pc("white" if ch.isupper() else "black"), r, c)
-            c += 1
-    turn = 'white' if (parts[1] if len(parts) > 1 else 'w').lower() == 'w' else 'black'
-    return board, turn
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # PARALLEL WORKER (Evaluates ONE full position, finding the Top N moves)
 # ═══════════════════════════════════════════════════════════════════════════════
-
-class DummyQueue:
-    def put(self, msg): pass
-    def empty(self): return True
-    def get_nowait(self): return None
-
-class DummyEvent:
-    def is_set(self): return False
 
 def evaluate_position(fen, ply, branch_factor, search_depth, eval_tol):
     """
     Worker function: Takes a FEN, runs iterative deepening up to SEARCH_DEPTH 
     to find the top N moves in a single parallel process.
     """
-    import gc
     board, turn = fen_to_board(fen)
     
     # Initialize a silent bot with zero-overhead dummy IPC classes
